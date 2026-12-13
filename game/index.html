@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emberfall Deck — a tiny roguelike deckbuilder</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Georgia,serif;background:radial-gradient(1000px 600px at 50% -10%,#3a2418,#17100c 60%);color:#f3e6cf;min-height:100vh}
+header{display:flex;gap:18px;align-items:center;padding:14px 22px;border-bottom:1px solid #5a3d24;flex-wrap:wrap}
+h1{margin:0;font-size:26px;letter-spacing:1px;color:#ffb347}.stat{background:#2a1c12;border:1px solid #6b4a2a;border-radius:8px;padding:6px 12px}
+#app{max-width:1100px;margin:0 auto;padding:18px}
+#map{display:flex;gap:10px;justify-content:center;margin:14px 0;flex-wrap:wrap}
+.node{width:64px;height:64px;border-radius:50%;border:2px solid #8a6238;background:#241710;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:22px}
+.node.cur{border-color:#ffb347;box-shadow:0 0 14px #ff8c2e88}.node.done{opacity:.45}.node small{font-size:10px}
+#stage{display:flex;gap:16px;justify-content:center;align-items:stretch;margin:16px 0;flex-wrap:wrap}
+.fighter{background:linear-gradient(180deg,#2e2014,#1d130c);border:1px solid #7a5633;border-radius:14px;padding:16px;width:300px;text-align:center}
+.fighter .face{font-size:64px}.hpbar{height:14px;background:#3a1414;border-radius:7px;overflow:hidden;margin:8px 0}
+.hpfill{height:100%;background:linear-gradient(90deg,#e0483e,#ff8a5c);transition:width .3s}
+.intent{background:#40260f;border:1px dashed #ffb347;border-radius:8px;padding:6px;margin-top:8px}
+#hand{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin:14px 0;min-height:170px}
+.card{width:140px;min-height:170px;background:linear-gradient(180deg,#f7e8c8,#e6cf9f);color:#33220f;border:2px solid #8a6238;border-radius:12px;padding:10px;cursor:pointer;transition:transform .15s;position:relative;text-align:left;font-family:inherit}
+.card:hover:not(:disabled){transform:translateY(-10px)}.card:disabled{opacity:.45;cursor:not-allowed}
+.card .cost{position:absolute;top:-10px;left:-10px;width:32px;height:32px;border-radius:50%;background:#2e6fb7;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:bold;border:2px solid #fff3}
+.card h3{margin:8px 0 4px;font-size:16px}.card .type{font-size:11px;text-transform:uppercase;color:#8a6238}.card p{font-size:13px;margin:6px 0}
+button.act{background:#b45a1b;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:16px;cursor:pointer;font-family:inherit}
+button.act:hover{background:#d96f26}#log{background:#120c08;border:1px solid #5a3d24;border-radius:10px;padding:10px 14px;height:110px;overflow:auto;font-size:14px}
+.reward{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}.center{text-align:center}
+</style></head><body>
+<header><h1>🔥 Emberfall Deck</h1><span class="stat" id="hp"></span><span class="stat" id="energy"></span><span class="stat" id="block"></span><span class="stat" id="deckinfo"></span><span class="stat" id="gold"></span></header>
+<div id="app"><div id="map"></div><div id="stage"></div><div id="hand"></div>
+<div class="center"><button class="act" id="endturn">End Turn ⏭</button> <button class="act" id="restart" style="display:none">New Run ↻</button></div>
+<h3>Battle log</h3><div id="log"></div>
+<p class="center" style="opacity:.75">Climb 6 rooms, draft a card after each victory, and slay the Ash Tyrant. Keys 1–9 play cards, Space ends turn.</p></div>
+<script>
+"use strict";
+const CARDS={
+ strike:{name:"Ember Strike",cost:1,type:"Attack",icon:"⚔️",text:"Deal 7 damage.",fn:s=>dmg(s,7)},
+ heavy:{name:"Anvil Blow",cost:2,type:"Attack",icon:"🔨",text:"Deal 15 damage.",fn:s=>dmg(s,15)},
+ guard:{name:"Oak Guard",cost:1,type:"Skill",icon:"🛡️",text:"Gain 8 Block.",fn:s=>{s.block+=8}},
+ wall:{name:"Stone Wall",cost:2,type:"Skill",icon:"🧱",text:"Gain 16 Block.",fn:s=>{s.block+=16}},
+ spark:{name:"Spark Surge",cost:0,type:"Skill",icon:"✨",text:"Gain 1 Energy. Draw 1.",fn:s=>{s.energy+=1;draw(s,1)}},
+ draw:{name:"Foresight",cost:1,type:"Skill",icon:"🔮",text:"Draw 3 cards.",fn:s=>draw(s,3)},
+ drain:{name:"Leech Flame",cost:1,type:"Attack",icon:"🩸",text:"Deal 5. Heal 4.",fn:s=>{dmg(s,5);s.hp=Math.min(s.maxhp,s.hp+4)}},
+ poison:{name:"Venom Dart",cost:1,type:"Attack",icon:"☠️",text:"Deal 3. Apply 4 Poison.",fn:s=>{dmg(s,3);s.enemy.poison+=4}},
+ rage:{name:"Battle Rage",cost:1,type:"Power",icon:"😤",text:"Gain 2 Strength.",fn:s=>{s.str+=2}},
+ cleave:{name:"Flame Cleave",cost:1,type:"Attack",icon:"🌋",text:"Deal 6. Gain 5 Block.",fn:s=>{dmg(s,6);s.block+=5}},
+};
+const ENEMIES=[
+ {name:"Cinder Imp",face:"👺",hp:26,moves:[["attack",6],["attack",8],["buff",2]]},
+ {name:"Rust Golem",face:"🤖",hp:42,moves:[["attack",9],["block",10],["attack",12]]},
+ {name:"Hex Weaver",face:"🕷️",hp:36,moves:[["attack",7],["poison",3],["attack",10]]},
+ {name:"Ember Knight",face:"♞",hp:55,moves:[["attack",11],["buff",3],["attack",14]]},
+ {name:"Ash Tyrant",face:"👹",hp:85,moves:[["attack",13],["buff",3],["attack",17],["block",14]]},
+];
+const ROOMS=["⚔️ Fight","⚔️ Fight","💤 Rest","⚔️ Fight","⚔️ Elite","👹 BOSS"];
+let S;
+// Deterministic RNG when ?seed=N is given (reproducible runs and screenshots); otherwise random.
+const _q=new URLSearchParams(location.search);
+let _seed=parseInt(_q.get("seed")||"",10);
+function rng(){if(Number.isNaN(_seed))return Math.random();_seed=(_seed*1664525+1013904223)>>>0;return _seed/4294967296}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function newRun(){
+ S={hp:70,maxhp:70,gold:0,room:0,str:0,block:0,energy:3,phase:"map",
+    deck:shuffle(["strike","strike","strike","strike","guard","guard","guard","spark","draw","cleave"]),
+    hand:[],discard:[],enemy:null,log:[]};
+ log("A new run begins. Choose your first room.");render();
+}
+function log(m){S.log.unshift(m)}
+function draw(s,n){for(let i=0;i<n;i++){if(!s.deck.length){s.deck=shuffle(s.discard);s.discard=[]}if(s.deck.length)s.hand.push(s.deck.pop())}}
+function dmg(s,n){let d=n+s.str;const b=Math.min(s.enemy.block,d);s.enemy.block-=b;s.enemy.hp-=(d-b);log(`You deal ${d-b} damage to ${s.enemy.name}.`)}
+function startRoom(){
+ const icons=ROOMS[S.room];
+ if(icons.includes("Rest")){S.hp=Math.min(S.maxhp,S.hp+25);log("You rest by a warm shrine: +25 HP.");S.room++;S.phase="map";render();return}
+ const idx=S.room===5?4:Math.min(S.room,3);
+ const base=ENEMIES[idx];
+ S.enemy={name:base.name,face:base.face,hp:base.hp,maxhp:base.hp,block:0,poison:0,str:0,moves:base.moves,mi:0};
+ S.block=0;S.str=0;S.phase="battle";startTurn();log(`${base.name} blocks your path!`);
+}
+function intent(){const m=S.enemy.moves[S.enemy.mi%S.enemy.moves.length];
+ return m[0]==="attack"?`⚔️ Will attack for ${m[1]+S.enemy.str}`:m[0]==="block"?`🛡️ Will gain ${m[1]} Block`:m[0]==="buff"?`💪 Will gain ${m[1]} Strength`:`☠️ Will poison you (${m[1]})`}
+function startTurn(){S.energy=3;S.block=0;draw(S,5)}
+function playCard(i){
+ if(S.phase!=="battle")return;const id=S.hand[i];if(!id)return;const c=CARDS[id];
+ if(c.cost>S.energy){log("Not enough energy.");render();return}
+ S.energy-=c.cost;S.hand.splice(i,1);S.discard.push(id);log(`Played ${c.icon} ${c.name}.`);c.fn(S);
+ if(S.enemy.hp<=0)winBattle();render();
+}
+function winBattle(){
+ S.gold+=15+S.room*5;log(`🏆 ${S.enemy.name} defeated! +${15+S.room*5} gold.`);
+ S.discard.push(...S.hand);S.hand=[];S.enemy=null;
+ if(S.room>=5){S.phase="won";log("👑 You slew the Ash Tyrant. Run complete — you win!");return}
+ S.phase="reward";
+}
+function pickReward(id){if(id){S.deck.push(id);log(`Added ${CARDS[id].name} to your deck.`)}S.room++;S.phase="map";render()}
+function endTurn(){
+ if(S.phase!=="battle")return;
+ S.discard.push(...S.hand);S.hand=[];
+ const e=S.enemy;
+ if(e.poison>0){e.hp-=e.poison;log(`☠️ Poison deals ${e.poison} to ${e.name}.`);e.poison=Math.max(0,e.poison-1);
+   if(e.hp<=0){winBattle();render();return}}
+ const m=e.moves[e.mi++%e.moves.length];
+ if(m[0]==="attack"){const d=m[1]+e.str,b=Math.min(S.block,d);S.block-=b;S.hp-=(d-b);log(`${e.name} attacks for ${d} (${b} blocked).`)}
+ else if(m[0]==="block"){e.block+=m[1];log(`${e.name} gains ${m[1]} Block.`)}
+ else if(m[0]==="buff"){e.str+=m[1];log(`${e.name} gains ${m[1]} Strength.`)}
+ else{S.hp-=m[1];log(`${e.name} poisons you for ${m[1]}.`)}
+ if(S.hp<=0){S.hp=0;S.phase="lost";log("💀 You fall in the ashes. Run over.");render();return}
+ startTurn();render();
+}
+function rewardChoices(){const pool=Object.keys(CARDS);return shuffle([...pool]).slice(0,3)}
+let choices=[];
+function render(){
+ document.getElementById("hp").textContent=`❤️ HP ${S.hp}/${S.maxhp}`;
+ document.getElementById("energy").textContent=`⚡ Energy ${S.energy}/3`;
+ document.getElementById("block").textContent=`🛡️ Block ${S.block} · 💪 Str ${S.str}`;
+ document.getElementById("deckinfo").textContent=`🃏 Deck ${S.deck.length} · Hand ${S.hand.length} · Discard ${S.discard.length}`;
+ document.getElementById("gold").textContent=`🪙 ${S.gold} gold`;
+ document.getElementById("map").innerHTML=ROOMS.map((r,i)=>
+  `<div class="node ${i===S.room?"cur":i<S.room?"done":""}">${r.split(" ")[0]}<small>${r.split(" ").slice(1).join(" ")}</small></div>`).join("");
+ const stage=document.getElementById("stage"),hand=document.getElementById("hand");
+ document.getElementById("endturn").style.display=S.phase==="battle"?"":"none";
+ document.getElementById("restart").style.display=(S.phase==="won"||S.phase==="lost")?"":"none";
+ if(S.phase==="map"){stage.innerHTML=`<div class="fighter"><div class="face">🗺️</div><h2>Room ${S.room+1}: ${ROOMS[S.room]}</h2><button class="act" onclick="startRoom();render()">Enter Room ▶</button></div>`;hand.innerHTML=""}
+ else if(S.phase==="battle"&&S.enemy){const e=S.enemy;
+  stage.innerHTML=`<div class="fighter"><div class="face">🧙</div><h2>You</h2><div class="hpbar"><div class="hpfill" style="width:${S.hp/S.maxhp*100}%"></div></div>❤️ ${S.hp}/${S.maxhp} · 🛡️ ${S.block}</div>
+  <div class="fighter"><div class="face">${e.face}</div><h2>${e.name}</h2><div class="hpbar"><div class="hpfill" style="width:${Math.max(0,e.hp)/e.maxhp*100}%"></div></div>❤️ ${Math.max(0,e.hp)}/${e.maxhp} · 🛡️ ${e.block}${e.poison?` · ☠️ ${e.poison}`:""}<div class="intent">Intent: ${intent()}</div></div>`;
+  hand.innerHTML=S.hand.map((id,i)=>{const c=CARDS[id];return `<button class="card" ${c.cost>S.energy?"disabled":""} onclick="playCard(${i})"><span class="cost">${c.cost}</span><div style="font-size:30px">${c.icon}</div><h3>${c.name}</h3><div class="type">${c.type} · key ${i+1}</div><p>${c.text}</p></button>`}).join("")}
+ else if(S.phase==="reward"){if(!choices.length)choices=rewardChoices();
+  stage.innerHTML=`<div class="fighter" style="width:auto"><h2>🎁 Victory! Draft a card</h2><div class="reward">${choices.map(id=>{const c=CARDS[id];return `<button class="card" onclick="choices=[];pickReward('${id}')"><span class="cost">${c.cost}</span><div style="font-size:30px">${c.icon}</div><h3>${c.name}</h3><div class="type">${c.type}</div><p>${c.text}</p></button>`}).join("")}</div><p><button class="act" onclick="choices=[];pickReward(null)">Skip</button></p></div>`;hand.innerHTML=""}
+ else{stage.innerHTML=`<div class="fighter"><div class="face">${S.phase==="won"?"👑":"💀"}</div><h2>${S.phase==="won"?"Victory! The Emberfall is yours.":"Defeat in room "+(S.room+1)}</h2><p>Gold collected: 🪙 ${S.gold}</p></div>`;hand.innerHTML=""}
+ document.getElementById("log").innerHTML=S.log.slice(0,30).map(m=>`<div>${m}</div>`).join("");
+}
+document.getElementById("endturn").onclick=endTurn;
+document.getElementById("restart").onclick=newRun;
+document.addEventListener("keydown",e=>{if(e.key>="1"&&e.key<="9")playCard(+e.key-1);if(e.code==="Space"){e.preventDefault();endTurn()}});
+newRun();
+// Screenshot poses (?shot=play|reward|boss&seed=N): drive the real game logic into that state.
+const _shot=_q.get("shot");
+if(_shot==="play"){startRoom();render();const i=S.hand.findIndex(id=>CARDS[id].type==="Attack");if(i>=0)playCard(i)}
+else if(_shot==="reward"){startRoom();render();S.enemy.hp=1;const i=S.hand.findIndex(id=>CARDS[id].type==="Attack");playCard(i>=0?i:0)}
+else if(_shot==="boss"){S.room=5;S.gold=140;S.deck.push("heavy","poison","rage","drain");startRoom();render();const i=S.hand.findIndex(id=>CARDS[id].type==="Attack");if(i>=0)playCard(i)}
+window.__game={get S(){return S},newRun,startRoom,playCard,endTurn,pickReward,CARDS};
+</script></body></html>
